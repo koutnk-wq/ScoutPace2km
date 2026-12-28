@@ -1,0 +1,96 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>スカウトペース｜2級章</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff3eb;color:#163c36;font:16px/1.6 system-ui,sans-serif}main{max-width:660px;margin:auto;padding:18px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}header{font:bold 13px monospace;letter-spacing:2px}h1{font-size:25px;margin:12px 0}section{background:white;border-radius:20px;padding:18px;margin:13px 0}#panel{background:radial-gradient(circle at 90% 0,#25665b,transparent 60%),#103e38;color:white}b{font-size:clamp(34px,10vw,56px);font-variant-numeric:tabular-nums;display:block;line-height:1.3}small,p,footer{font-size:13px}progress{width:100%;accent-color:#d7f477;margin:16px 0 6px}button,input,textarea{font:inherit;border:0;border-radius:12px;padding:13px;width:100%}button{background:#174f45;color:white;font-weight:bold;cursor:pointer}button:disabled{opacity:.55}#go{background:#d7f477;color:#123e36;margin-top:14px}#demo,#reset{width:auto;background:transparent;color:#245d51;font-size:13px;text-decoration:underline}input,textarea{background:#f1f5f0;margin:4px 0 10px}label{font-size:14px;display:block;flex:1}canvas{width:100%;display:block;border-radius:12px;background:#eef2ee}pre{white-space:pre-wrap;font:14px/1.75 system-ui;margin:8px 0}a{color:inherit}#notice{color:#e0f8ae}#sample{color:#a8370c;font-weight:bold}h2{font-size:18px;margin:0 0 10px}#sign{display:none}[hidden]{display:none!important}
+@page{size:A4;margin:14mm}
+@media print{body{background:white}main{padding:0}button,footer,.only,progress,form{display:none!important}section,#panel{color:black;background:white;border:1px solid #aaa;padding:10px;margin:8px 0}b{font-size:32px}canvas{width:72%;margin:auto}#sign{display:block}pre{overflow-wrap:anywhere}h1{margin:5px 0}}
+</style>
+<main><header><span>◈ SCOUT PACE</span><span>2級章</span></header>
+<h1 id="title">スカウトペース</h1><div id="sample"></div>
+<section id="panel"><div class="row"><div>移動距離 <small> / 2 km</small><b id="dist">0.000</b></div><div>所要時間 <small> / 15分</small><b id="time">00:00</b></div></div>
+<progress max="2000" value="0" id="bar"></progress><div id="delta">目標ペース　7分30秒 / km</div>
+<div class="only"><p id="notice">屋外で位置情報の利用を許可してください。</p><button id="go">GPSを取得する</button></div></section>
+<section id="route" hidden><h2>移動ルート</h2><canvas width="1100" height="660"></canvas><small id="source"></small><pre id="details"></pre></section>
+<section id="report" hidden><h2>隊長への報告</h2><form><div class="row"><label>所属・班<input maxlength="24" placeholder="団・隊・班"></label><label>氏名<input maxlength="20" placeholder="スカウト名"></label></div><label>振り返り<textarea maxlength="120" placeholder="歩きと駆け足の切り替えなど"></textarea></label></form><pre id="sign"></pre><button id="print">報告書を印刷・PDF保存</button><p class="only">印刷画面でPDFとして保存し、内容を確認して隊長に個別に共有してください。</p></section>
+<footer><div id="help"><strong>計測の流れ</strong><p>① GPS取得後にスタート → ② 2 kmで自動終了 → ③ 報告書を作成。途中終了も可能です。</p>画面を開いたまま計測してください。ロックやアプリ切替で記録が途切れます。操作は安全な場所で立ち止まって行ってください。</div>
+<div class="row"><button id="demo">見本の報告書を見る</button><button hidden id="reset">記録を消して最初に戻る</button></div>
+GPS距離は概算です。記録はこの画面内だけに保持し、再読み込みで消えます。地図表示時に国土地理院へ表示範囲のタイルを要求します。報告書には位置情報が含まれます。公開・SNS投稿は控えてください。</footer></main>
+<script>
+const $=id=>document.getElementById(id),go=$('go'),msg=$('notice'),cv=document.querySelector('canvas'),ctx=cv.getContext('2d')
+let state='idle',points=[],meters=0,start,end,fix,watch,lock,demo=false,gaps=0,hidden=false,version=0,lastMap=0
+const rad=Math.PI/180,last=()=>points.at(-1),clock=t=>new Date(t).toLocaleString('ja-JP',{hour12:false,timeZone:'Asia/Tokyo'}),coord=p=>p.y.toFixed(6)+', '+p.x.toFixed(6)
+function distance(a,b){return 12742000*Math.asin(Math.sqrt(Math.sin((a.y-b.y)*rad/2)**2+Math.cos(a.y*rad)*Math.cos(b.y*rad)*Math.sin((a.x-b.x)*rad/2)**2))}
+function render(){
+let sec=Math.max(0,Math.round(((end||Date.now())-start)/1000))
+$('dist').textContent=((meters<2000?Math.floor(meters):2000)/1000).toFixed(3)
+$('time').textContent=String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0')
+$('bar').value=meters
+$('delta').textContent=state==='done'?(meters<2000?'途中終了（2 km未到達）':sec===900?'目標の15分ちょうど':'15分より '+Math.abs(sec-900)+' 秒'+(sec<900?'早い':'遅い')):'残り '+Math.ceil(2000-meters)+' m'
+}
+async function wake(){try{let w=await navigator.wakeLock.request('screen');if(state==='run')lock=w;else w.release()}catch{}}
+document.onvisibilitychange=()=>{if(state==='run'){if(document.hidden)hidden=true;else wake()}}
+function receive({coords:c,timestamp:t}){
+let p={x:c.longitude,y:c.latitude,a:c.accuracy,t}
+if(state==="done")return; if(!Number.isFinite(p.a)||p.a>20||Math.abs(Date.now()-t)>10000){msg.textContent='GPS精度不足・再測位中。距離の加算を保留しています。';fix=null;return}
+fix=p;msg.textContent='GPS  ±'+Math.ceil(p.a)+' m　'+(state==='run'?'計測中':'開始できます')
+if(state==='ready'){go.disabled=false;go.textContent='スタート';return}
+if(state!=='run')return
+let q=last(),dt=(t-q.t)/1000,d=distance(q,p)
+if(dt<2||d<Math.max(5,Math.min(12,p.a*.65))||d/dt>7)return
+if(dt>30)gaps++
+if(meters+d>=2000){
+let k=(2000-meters)/d
+points.push({x:q.x+k*(p.x-q.x),y:q.y+k*(p.y-q.y),t:q.t+k*(t-q.t),a:p.a})
+meters=2000;finish(last().t);return}
+meters+=d;points.push(p);render()
+if(Date.now()-lastMap>5000)draw()
+}
+go.onclick=()=>{
+if(state==='idle'){
+if(!navigator.geolocation||!isSecureContext){msg.textContent='HTTPSのページをSafariまたはChromeで開いてください。';return}
+state='ready';go.disabled=true;go.textContent='測位中…';$('reset').hidden=false;$('demo').hidden=true
+watch=navigator.geolocation.watchPosition(receive,e=>{fix=null;msg.textContent=e.code===1?'位置情報を許可し、最初に戻ってください。':'位置を取得できません。空の開けた場所でお待ちください。'},{enableHighAccuracy:true,maximumAge:0,timeout:15000})
+}else if(state==='ready'){
+if(!fix||Date.now()-fix.t>10000){msg.textContent='新しいGPS信号を待っています';return}
+start=Date.now();points=[{...fix,t:start}];state='run';wake();render();draw();go.textContent='途中で終了する';$('reset').hidden=true;msg.textContent='計測中　画面を開いたままにしてください'
+}else if(state==='run'&&confirm('2 km未到達の記録として終了しますか？'))finish(Date.now())
+}
+setInterval(()=>{if(state==='run'){render();if(!fix||Date.now()-fix.t>15000)msg.textContent='GPS更新待ち。時間は進んでいます。'}},500)
+function finish(t){
+state='done';end=t;if(watch!=null)navigator.geolocation.clearWatch(watch);lock?.release()
+go.hidden=true;$('help').hidden=true;$('demo').hidden=true;$('reset').hidden=false;$('report').hidden=false
+$('title').textContent='スカウトペース 実施報告書';msg.textContent='計測終了　下に進んで報告書を作成してください。'
+render();draw()
+$('details').textContent=['日本時間 ／ 緯度・経度','S　'+clock(start)+'　'+coord(points[0]),'G　'+clock(end)+'　'+coord(last()),meters===2000?'2 km通過地点・時刻はGPS測位点間で推定':'Gは最終採用位置（終了の約'+Math.round((end-last().t)/1000)+'秒前）','採用点 '+points.length+' 点 ／ 30秒超の点間隔 '+gaps+' 回'+(hidden?' ／ 画面中断あり':''),'GPSによる概算。認定は隊長が判断。'].join('\n')
+}
+$('reset').onclick=()=>{if(demo||confirm('この画面の記録を削除しますか？'))location.reload()}
+$('demo').onclick=()=>{
+demo=true;$('sample').textContent='見本 ／ 架空の記録・提出不可'
+start=Date.UTC(2026,3,5,0);meters=2000
+points=Array.from({length:101},(_,i)=>({x:136.9+.00022*i,y:35.17+.00025*Math.sin(i/8),t:start+8970*i}))
+finish(last().t)}
+$('print').onclick=()=>{let [team,name,note]=Array.from(document.querySelector('form').elements,e=>e.value.trim().replace(/\s+/g,' '))
+$('sign').textContent='所属・班　'+team+'　　氏名　'+name+'\n振り返り　'+note+'\n\n隊長確認　________________________';window.print()}
+async function draw(){
+lastMap=Date.now();$('route').hidden=false
+let v=++version
+let arr=points.map(p=>[(180+p.x)/360,(1-Math.asinh(Math.tan(p.y*rad))/Math.PI)/2])
+let xs=arr.map(p=>p[0]),ys=arr.map(p=>p[1]),l=Math.min(...xs),r=Math.max(...xs),u=Math.min(...ys),b=Math.max(...ys)
+let z=Math.max(1,Math.min(17,Math.floor(Math.log2(Math.min(900/(r-l),470/(b-u))/256)))),s=256*2**z,X=(l+r)*s/2-550,Y=(u+b)*s/2-330
+let xy=arr.map(([x,y])=>[x*s-X,y*s-Y])
+function paint(imgs=[]){
+ctx.fillStyle='#e8eee7';ctx.fillRect(0,0,1100,660)
+for(let [im,x,y] of imgs)if(im)ctx.drawImage(im,x,y,256,256)
+ctx.lineJoin='round';ctx.beginPath();for(let a of xy)ctx.lineTo(...a)
+for(let [w,c] of [[16,'white'],[9,'#1365c9']]){ctx.strokeStyle=c;ctx.lineWidth=w;ctx.stroke()}
+function pin([x,y],label,c,h){ctx.strokeStyle=c;ctx.lineWidth=6;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x,y+h);ctx.stroke();ctx.beginPath();ctx.arc(x,y+h,26,0,7);ctx.fillStyle=c;ctx.fill();ctx.fillStyle='white';ctx.font='bold 32px sans-serif';ctx.textAlign='center';ctx.fillText(label,x,y+h+11)}
+pin(xy[0],'S','#075442',35);if(state==='done')pin(xy.at(-1),'G','#c4441c',-35)
+}
+paint();let jobs=[];$('source').textContent='北が上 ／ 地図を読み込み中…'
+for(let i=Math.floor(X/256);i<(X+1100)/256;i++)for(let j=Math.floor(Y/256);j<(Y+660)/256;j++){
+jobs.push(new Promise(resolve=>{let im=new Image(),done=ok=>resolve([ok?im:null,Math.round(i*256-X),Math.round(j*256-Y)])
+im.onload=()=>done(true);im.onerror=()=>done(false);setTimeout(()=>done(false),6500)
+im.src='https://cyberjapandata.gsi.go.jp/xyz/std/'+z+'/'+i+'/'+j+'.png'}))}
+let tiles=await Promise.all(jobs);if(v!==version)return
+paint(tiles);$('source').innerHTML='北が上 ／ <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル（標準地図）</a> に経路を追記'+(tiles.some(a=>!a[0])?'　背景地図の一部または全部を取得できませんでした。':'')
+}
+</script></html>
